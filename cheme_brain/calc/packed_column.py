@@ -13,6 +13,9 @@ def ntu_absorber(y_in: float, y_out: float, A: float) -> float:
     """
     Kremser equation for number of transfer units (NTU) for absorption.
 
+    Assumes lean (solute-free) inlet solvent, x_in = 0. Valid for MDEA
+    gas sweetening with fresh or well-regenerated solvent.
+
     Args:
         y_in: inlet gas mole fraction of solute
         y_out: outlet gas mole fraction of solute
@@ -23,8 +26,10 @@ def ntu_absorber(y_in: float, y_out: float, A: float) -> float:
 
     Reference: Kremser (1930); Seader & Henley "Separation Process Principles"
     """
+    if A <= 0:
+        raise ValueError(f"Absorption factor A must be > 0, got {A}")
     if A == 1.0:
-        # L'Hopital limiting case
+        # L'Hopital limiting case (x_in=0 assumed)
         return (y_in - y_out) / y_out
     return math.log((y_in / y_out) * (1 - 1 / A) + 1 / A) / math.log(A)
 
@@ -47,13 +52,20 @@ def column_diameter_from_flooding(
     Args:
         G_mass: gas mass flow rate, kg/s
         rho_G: gas density, kg/m3
-        rho_L: liquid density, kg/m3
+        rho_L: liquid density, kg/m3 (must be > rho_G)
         C_sb: Souders-Brown constant, m/s
-        flood_fraction: fraction of flooding velocity for design
+        flood_fraction: fraction of flooding velocity for design (must be > 0)
 
     Returns:
         D_column: column diameter, m
     """
+    if flood_fraction <= 0:
+        raise ValueError(f"flood_fraction must be > 0, got {flood_fraction}")
+    if rho_G <= 0:
+        raise ValueError(f"rho_G must be > 0, got {rho_G}")
+    if rho_L <= rho_G:
+        raise ValueError(f"rho_L ({rho_L}) must be greater than rho_G ({rho_G})")
+
     u_flood = C_sb * math.sqrt((rho_L - rho_G) / rho_G)
     u_design = flood_fraction * u_flood
     A_column = G_mass / (rho_G * u_design)
@@ -103,8 +115,6 @@ def calculate(inputs: Dict[str, Any], findings: List[Finding]) -> CalcResult:
 
     # --- Step 2: Column diameter (Souders-Brown) ---
     D = column_diameter_from_flooding(G_mass, rho_G, rho_L, C_sb, flood_fraction)
-    u_flood = C_sb * math.sqrt((rho_L - rho_G) / rho_G)
-    u_design = flood_fraction * u_flood
     result.steps.append(Step(
         name="Column_diameter_Souders_Brown",
         equation="D = sqrt(4*G_mass/(pi*rho_G*flood_fraction*C_sb*sqrt((rho_L-rho_G)/rho_G)))",
@@ -118,16 +128,15 @@ def calculate(inputs: Dict[str, Any], findings: List[Finding]) -> CalcResult:
     result.outputs["D_column"] = {"value": D, "units": "m"}
 
     # --- Flooding constraint ---
-    A_col = math.pi * D ** 2 / 4
-    u_actual = G_mass / (rho_G * A_col)
-    actual_flood_frac = u_actual / u_flood if u_flood > 0 else 0.0
-    status = "PASS" if actual_flood_frac <= 0.85 else "FAIL"
+    # The diameter was sized FROM flood_fraction, so the operating fraction IS flood_fraction.
+    # Constraint checks the design choice: should not exceed 85% of flood.
+    status = "PASS" if flood_fraction <= 0.85 else "FAIL"
     result.constraints.append(ConstraintResult(
         name="flooding_fraction",
         status=status,
-        actual=actual_flood_frac,
+        actual=flood_fraction,
         limit=0.85,
-        redesign_hint="Increase column diameter or reduce gas flow" if status == "FAIL" else "",
+        redesign_hint="Reduce design flood fraction below 0.85" if status == "FAIL" else "",
     ))
 
     return result
