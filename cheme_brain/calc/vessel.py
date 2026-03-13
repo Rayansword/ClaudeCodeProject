@@ -49,6 +49,8 @@ def calculate(inputs: Dict[str, Any], findings: List[Finding]) -> CalcResult:
     tau = float(inputs["tau"])
     D = float(inputs["D"])
     fill = float(inputs.get("fill_fraction", 0.8))
+    if not (0 < fill <= 1):
+        raise ValueError(f"fill_fraction must be in (0, 1], got {fill}")
 
     # Step 1: Required liquid volume
     V_liquid = vessel_volume(Q, tau)

@@ -52,6 +52,8 @@ def calculate(inputs: Dict[str, Any], findings: List[Finding]) -> CalcResult:
     rho = float(inputs["rho"])
     delta_z = float(inputs.get("delta_z", 0.0))
     eta = float(inputs.get("eta", 0.75))
+    if eta <= 0 or eta > 1:
+        raise ValueError(f"eta must be in (0, 1], got {eta}")
     NPSH_avail = float(inputs.get("NPSH_available", 0.0))
     NPSH_req = float(inputs.get("NPSH_required", NPSH_REQUIRED_DEFAULT))
 
