@@ -62,3 +62,57 @@ def classify_request(request: str) -> Optional[dict]:
         "required_inputs": _REQUIRED_INPUTS.get(domain, []),
         "user_inputs": user_inputs,
     }
+
+
+from cheme_brain.agents.base import confidence_rank
+
+# #btw callouts for common missing variables
+_BTW_CALLOUTS = {
+    "MDEA_loading":    "Kohl & Nielsen Gas Purification §12.4",
+    "H2S_equilibrium": "Kohl & Nielsen Gas Purification §3.2",
+    "packing_HTU":     "Treybal Mass Transfer Operations §6 #btw",
+    "relief_area":     "API 520/521 #btw",
+    "valve_Kv":        "Crane TP-410 #btw",
+}
+
+
+def run_gap_check(domain_dict: dict, findings: list, equation_unknowns: dict = None) -> dict:
+    """
+    Phase 2: DOF analysis.
+
+    DOF = len(required_inputs) - len(user_inputs) - len(value-resolved) - equation_dof_reduction
+
+    Value findings (type='value', confidence >= medium) each reduce DOF by 1.
+    Equation findings (type='equation', confidence >= medium) reduce DOF by (unknowns_resolved - 1).
+
+    Returns {"dof": int, "status": "pass"|"fail", "missing": list[str], "resolved": list[str]}
+    """
+    equation_unknowns = equation_unknowns or {}
+    required = set(domain_dict.get("required_inputs", []))
+    resolved = set(domain_dict.get("user_inputs", {}).keys())
+    equation_dof_reduction = 0
+
+    for f in findings:
+        if confidence_rank(f.confidence) < confidence_rank("medium"):
+            continue
+        if f.type == "equation":
+            n = equation_unknowns.get(f.item, 1)
+            equation_dof_reduction += max(0, n - 1)
+        elif f.item in required:
+            resolved.add(f.item)
+
+    missing = required - resolved
+    dof = max(0, len(missing) - equation_dof_reduction)
+
+    missing_with_btw = []
+    for item in sorted(missing):
+        btw = _BTW_CALLOUTS.get(item, "")
+        missing_with_btw.append({"item": item, "btw": btw})
+
+    return {
+        "dof": dof,
+        "status": "pass" if dof == 0 else "fail",
+        "missing": [m["item"] for m in missing_with_btw],
+        "missing_detail": missing_with_btw,
+        "resolved": sorted(resolved),
+    }
