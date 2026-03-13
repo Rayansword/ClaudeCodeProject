@@ -116,3 +116,99 @@ def run_gap_check(domain_dict: dict, findings: list, equation_unknowns: dict = N
         "missing_detail": missing_with_btw,
         "resolved": sorted(resolved),
     }
+
+
+from cheme_brain.agents.source_researcher import run as run_source
+from cheme_brain.agents.property_fetcher import run as run_properties
+from cheme_brain.agents.standards_checker import run as run_standards
+from cheme_brain.agents.example_hunter import run as run_examples
+from cheme_brain.agents.base import deduplicate_findings
+from cheme_brain.verify.checker import check
+from cheme_brain.report.renderer import render
+
+
+def _dispatch_calc(domain: str, inputs: dict, findings: list):
+    """Phase 3: route to domain-specific calc module."""
+    if domain == "heat_exchanger":
+        from cheme_brain.calc.heat_exchanger import calculate
+    elif domain == "packed_column":
+        from cheme_brain.calc.packed_column import calculate
+    elif domain == "pump":
+        from cheme_brain.calc.pump import calculate
+    elif domain in ("vessel", "separator"):
+        from cheme_brain.calc.vessel import calculate
+    else:
+        from cheme_brain.calc.base import CalcResult
+        return CalcResult()  # unknown domain — empty result
+    return calculate(inputs, findings)
+
+
+def orchestrate(request: str, extra_inputs: dict = None) -> str:
+    """
+    Full ChemE Brain pipeline:
+      Phase 0: classify
+      Phase 1: 4 research agents → merge findings
+      Phase 2: DOF gap check
+      Phase 3: calculate
+      Phase 4: verify (Ouroboros inner loop)
+      Phase 5: render report
+
+    Returns markdown report string.
+    extra_inputs: override / supplement extracted inputs for Phase 3 calc.
+    """
+    extra_inputs = extra_inputs or {}
+
+    # Phase 0 — classify
+    domain_dict = classify_request(request)
+    if domain_dict is None:
+        return (
+            "# ChemE Brain\n\n**Equipment type not recognised.**\n\n"
+            "Specify one of: heat exchanger, absorber, stripper, pump, vessel, separator."
+        )
+
+    domain = domain_dict["domain"]
+
+    # Phase 1 — research (sequential, findings merged)
+    all_findings = []
+    all_gaps = []
+
+    for run_fn in (run_source, run_properties, run_standards, run_examples):
+        try:
+            result = run_fn(domain_dict)
+            all_findings.extend(result.findings)
+            all_gaps.extend(result.gaps)
+        except Exception:
+            pass  # agent failure is non-fatal; gaps will surface
+
+    deduped = deduplicate_findings(all_findings)
+
+    # Phase 2 — gap check
+    gap_result = run_gap_check(domain_dict, deduped)
+
+    # Phase 3 — calculate
+    # Merge: extracted user_inputs + extra_inputs (extra wins on conflict)
+    calc_inputs = {**domain_dict.get("user_inputs", {}), **extra_inputs}
+
+    # Key alias: heat_exchanger calc expects Q_duty; allow caller to pass Q
+    if domain == "heat_exchanger" and "Q" in calc_inputs and "Q_duty" not in calc_inputs:
+        calc_inputs["Q_duty"] = calc_inputs["Q"]
+
+    try:
+        calc_result = _dispatch_calc(domain, calc_inputs, deduped)
+    except (KeyError, ValueError) as exc:
+        # Missing required inputs — return gap report instead of crashing
+        from cheme_brain.calc.base import CalcResult
+        from cheme_brain.verify.checker import VerifyResult
+        calc_result = CalcResult()
+        verify_result = VerifyResult(
+            verdict="FAIL",
+            hard_stop=False,
+            redesign_hints=[f"Missing inputs for calculation: {exc}"],
+        )
+        return render(request, calc_inputs, deduped, calc_result, verify_result, gaps=all_gaps)
+
+    # Phase 4 — verify
+    verify_result = check(calc_result)
+
+    # Phase 5 — render
+    return render(request, calc_inputs, deduped, calc_result, verify_result, gaps=all_gaps)
